@@ -1,0 +1,58 @@
+#!/bin/sh
+# Fresh x86 SquashFS installs only. containerd cannot use the merged root
+# overlay as an upperdir; keep its new store on the writable backing FS.
+# Never migrate, remove or restart an existing Docker installation.
+
+[ -f /etc/config/dockerd ] && [ -z "$IPKG_INSTROOT" ] || exit 0
+# boot (S10) runs uci-defaults before done (S95) removes restore archives.
+[ ! -e /sysupgrade.tgz ] && [ ! -e /tmp/sysupgrade.tar ] || exit 0
+[ ! -e /overlay/upper/etc/config/dockerd ] || exit 0
+[ ! -S /var/run/docker.sock ] || exit 0
+[ "$(uci -q get dockerd.globals)" = globals ] || exit 0
+[ -z "$(uci -q get dockerd.globals.alt_config_file)" ] || exit 0
+case "$(uci -q get dockerd.globals.data_root)" in
+	/opt/docker|/opt/docker/) ;;
+	*) exit 0 ;;
+esac
+
+# S11 fstab may not have mounted a configured data disk yet. Respect it even
+# if it is offline. On an unreadable configuration, leave the default alone.
+if [ -f /etc/config/fstab ]; then
+	. /lib/functions.sh
+	check_mount() {
+		local enabled target
+		config_get_bool enabled "$1" enabled 1
+		[ "$enabled" = 1 ] || return 0
+		config_get target "$1" target
+		case "${target%/}" in
+			''|/opt|/opt/docker|/opt/docker/*|/overlay|/overlay/docker|/overlay/docker/*) exit 0 ;;
+		esac
+	}
+	config_load fstab || exit 0
+	config_foreach check_mount mount
+fi
+
+# Match mount IDs/types, not a guessed device name (x86 often uses loop0).
+# /opt/docker must inherit the merged root; reject bind mounts as well.
+backing_dev=$(awk '
+	$5 == "/opt" || $5 ~ /^\/opt\/docker(\/|$)/ || $5 ~ /^\/overlay\/docker(\/|$)/ { occupied = 1 }
+	$5 == "/" || $5 == "/overlay" {
+		for (i = 7; i <= NF && $i != "-"; i++);
+		fs = $(i+1)
+		if ($5 == "/") merged = (fs == "overlay" && $(i+3) ~ /(^|,)upperdir=\/overlay\/upper(,|$)/)
+		else if ((fs == "f2fs" || fs == "ext4") && $6 ~ /(^|,)rw(,|$)/) backing = $3
+	}
+	END { if (merged && backing && !occupied) print backing }
+' /proc/self/mountinfo) || exit 0
+[ -n "$backing_dev" ] && [ -e "/sys/dev/block/$backing_dev" ] || exit 0
+
+[ ! -L /opt ] && [ ! -L /opt/docker ] && [ ! -L /overlay ] || exit 0
+[ ! -e /opt ] || [ -d /opt ] || exit 0
+[ ! -e /opt/docker ] || [ -d /opt/docker ] || exit 0
+for entry in /opt/docker/* /opt/docker/.[!.]* /opt/docker/..?*; do
+	[ ! -e "$entry" ] && [ ! -L "$entry" ] || exit 0
+done
+[ ! -e /overlay/docker ] && [ ! -L /overlay/docker ] || exit 0
+
+# dockerd (S99) will create the directory itself with its normal permissions.
+uci set dockerd.globals.data_root='/overlay/docker/' && uci commit dockerd

@@ -101,10 +101,14 @@ jobs:
             https://raw.githubusercontent.com/openwrt/luci/1c75ea46c68ebc386fef9922089260de16f30417/applications/luci-app-dockerman/root/usr/share/rpcd/ucode/docker_rpc.uc \
             -o "$source"
           python3 patches/dockerman/apply.py "$source" \
-            files/usr/share/rpcd/ucode/docker_rpc.uc | tee dockerman-hotfix.txt
+            files/usr/share/rpcd/ucode/docker_rpc.uc > dockerman-hotfix.txt
+          cat dockerman-hotfix.txt
+          install -D -m 0755 patches/dockerman/94-docker-data-root \
+            files/etc/uci-defaults/94-docker-data-root
           install -D -m 0755 patches/dockerman/95-docker-log-rotation \
             files/etc/uci-defaults/95-docker-log-rotation
-          echo "Docker log rotation default: local driver (only if unset)" | tee -a dockerman-hotfix.txt
+          echo "Docker data-root: /overlay/docker only on eligible clean SquashFS installs; no data migration" >> dockerman-hotfix.txt
+          echo "Docker log rotation default: local driver (only if unset)" >> dockerman-hotfix.txt
           echo "DOCKERMAN_SOURCE_SHA256=$(sha256sum "$source" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
       - name: Build ImmortalWrt-x86-64-efi 25.12.x
@@ -158,8 +162,10 @@ jobs:
               test -n "$rootfs"
               staging_dir/host/bin/unsquashfs4 -cat "$rootfs" usr/share/rpcd/ucode/docker_rpc.uc | \
                 cmp - files/usr/share/rpcd/ucode/docker_rpc.uc
-              staging_dir/host/bin/unsquashfs4 -cat "$rootfs" etc/uci-defaults/95-docker-log-rotation | \
-                cmp - files/etc/uci-defaults/95-docker-log-rotation
+              for script in 94-docker-data-root 95-docker-log-rotation; do
+                staging_dir/host/bin/unsquashfs4 -cat "$rootfs" "etc/uci-defaults/$script" | \
+                  cmp - "files/etc/uci-defaults/$script"
+              done
               echo "Dockerman package baseline and firmware overlay verified"
             fi
           '
